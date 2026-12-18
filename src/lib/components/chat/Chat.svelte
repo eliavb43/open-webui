@@ -3970,6 +3970,8 @@
 	};
 
 	let processingQueueChats = new Set<string>();
+	// A local pending message is not actionable until the backend confirms it was queued.
+	let submittingQueueIds = new Set<string>();
 
 	const processNextInQueue = async (targetChatId: string) => {
 		if (processingQueueChats.has(targetChatId) || targetChatId !== $chatId) return;
@@ -4045,11 +4047,13 @@
 				message.meta?.internal !== true
 		);
 	$: messageQueue = [
-		...backendQueue.map((message: any) => ({
-			id: message.id,
-			prompt: message.content,
-			files: message.files ?? []
-		})),
+		...backendQueue
+			.filter((message: any) => !submittingQueueIds.has(message.id))
+			.map((message: any) => ({
+				id: message.id,
+				prompt: message.content,
+				files: message.files ?? []
+			})),
 		...($chatRequestQueues[$chatId] ?? [])
 	];
 
@@ -4064,6 +4068,7 @@
 	};
 
 	const sendQueuedMessageNow = async (id) => {
+		if (submittingQueueIds.has(id)) return;
 		if (history.messages[id]?.meta?.status === 'pending') {
 			// Stopping the reply answers its queued messages right away.
 			await stopResponse(false);
@@ -4606,6 +4611,7 @@
 		// A transcribed Bridge message already exists in the same history.
 		const existingUserMessage = history.messages[userMessageId];
 		if (existingUserMessage) userMessage = { ...existingUserMessage, files: userMessage.files };
+		if (queued) submittingQueueIds = new Set(submittingQueueIds).add(userMessageId);
 		history.messages[userMessageId] = userMessage;
 
 		// Append messageId to childrenIds of parent message
@@ -4628,22 +4634,29 @@
 		let _chatId: string | null = null;
 		processing = 'uploading';
 		try {
-			await tick();
-			if (history !== currentHistory) return { status: 'rejected' as const };
-			_chatId = await getChatId(currentHistory, _files);
-		} catch (error) {
-			toast.error(`${error}`);
-		} finally {
-			processing = '';
-		}
-		if (_chatId === null) {
-			if (!existingUserMessage && history === currentHistory) await unsendMessage(userMessageId);
-			return { status: 'rejected' as const };
-		}
+			try {
+				await tick();
+				if (history !== currentHistory) return { status: 'rejected' as const };
+				_chatId = await getChatId(currentHistory, _files);
+			} catch (error) {
+				toast.error(`${error}`);
+			} finally {
+				processing = '';
+			}
+			if (_chatId === null) {
+				if (!existingUserMessage && history === currentHistory) await unsendMessage(userMessageId);
+				return { status: 'rejected' as const };
+			}
 
-		return await sendMessage(history, userMessageId, {
-			modelId: bridgeRequest?.modelId ?? null
-		});
+			return await sendMessage(history, userMessageId, {
+				modelId: bridgeRequest?.modelId ?? null
+			});
+		} finally {
+			if (queued) {
+				submittingQueueIds.delete(userMessageId);
+				submittingQueueIds = new Set(submittingQueueIds);
+			}
+		}
 	};
 
 	let compacting = false;
