@@ -4047,13 +4047,12 @@
 				message.meta?.internal !== true
 		);
 	$: messageQueue = [
-		...backendQueue
-			.filter((message: any) => !submittingQueueIds.has(message.id))
-			.map((message: any) => ({
-				id: message.id,
-				prompt: message.content,
-				files: message.files ?? []
-			})),
+		...backendQueue.map((message: any) => ({
+			id: message.id,
+			prompt: message.content,
+			files: message.files ?? [],
+			submitting: submittingQueueIds.has(message.id)
+		})),
 		...($chatRequestQueues[$chatId] ?? [])
 	];
 

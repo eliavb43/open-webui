@@ -315,7 +315,7 @@
 		};
 	}
 
-	export let messageQueue: { id: string; prompt: string; files: any[]; error?: string }[] = [];
+	export let messageQueue: { id: string; prompt: string; files: any[]; submitting?: boolean; error?: string }[] = [];
 	export let onQueueSendNow: (id: string) => void = () => {};
 	export let onQueueEdit: (id: string) => void = () => {};
 	export let onQueueDelete: (id: string) => void = () => {};
@@ -2182,6 +2182,7 @@
 										content={queuedMessage.prompt}
 										error={queuedMessage.error ?? ''}
 										files={queuedMessage.files}
+										sending={queuedMessage.submitting ?? false}
 										onSendNow={onQueueSendNow}
 										onEdit={onQueueEdit}
 										onDelete={onQueueDelete}
