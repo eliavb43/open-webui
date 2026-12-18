@@ -163,6 +163,7 @@
 		generateMoACompletion,
 		cancelRun,
 		cancelRunsByChatId,
+		steerPendingMessage,
 		getRunIdsByChatId
 	} from '$lib/apis';
 	import { getTools } from '$lib/apis/tools';
@@ -4194,9 +4195,22 @@
 		(chat?.user_id ?? $user?.id) === $user?.id &&
 		!messageFiles.some((file) => file.type === 'filesystem');
 
+	const queueParent = (state) => {
+		const current = state.messages[state.currentId];
+		let reply = current;
+		const seen = new Set();
+		while (reply && !seen.has(reply.id)) {
+			seen.add(reply.id);
+			const prompt = state.messages[reply.parentId];
+			if (prompt?.meta?.openclaw_steer !== true) break;
+			reply = state.messages[prompt.parentId];
+		}
+		return reply?.done === false ? reply : current;
+	};
+
 	// Messages the backend queued under the reply shown, listed with the browser's queue.
 	$: backendQueue = (
-		(history.currentId ? history.messages[history.currentId]?.childrenIds : null) ?? []
+		queueParent(history)?.childrenIds ?? []
 	)
 		.map((id: string) => history.messages[id])
 		.filter(
@@ -4227,6 +4241,24 @@
 
 	const sendQueuedMessageNow = async (id) => {
 		if (submittingQueueIds.has(id)) return;
+		const parent = queueParent(history);
+		if (parent?.model?.startsWith('openclaw_gateway.')) {
+			const msg = history.messages[id];
+			if (msg?.meta?.status !== 'pending' || msg.parentId !== parent.id || msg.files?.length) {
+				toast.error('Only confirmed queued text can steer this reply.');
+				return;
+			}
+			submittingQueueIds = new Set(submittingQueueIds).add(id);
+			try {
+				await steerPendingMessage(getAccessToken(), $chatId, id);
+			} catch (error) {
+				toast.error(String(error));
+			} finally {
+				submittingQueueIds.delete(id);
+				submittingQueueIds = new Set(submittingQueueIds);
+			}
+			return;
+		}
 		if (history.messages[id]?.meta?.status === 'pending') {
 			// Stopping the reply answers its queued messages right away.
 			await stopResponse(false);
@@ -4745,7 +4777,7 @@
 			(item, index, array) => array.findIndex((i) => equal(i, item)) === index
 		);
 
-		const lastMessage = history.currentId ? history.messages[history.currentId] : null;
+		const lastMessage = queueParent(history);
 		const queued =
 			!bridgeRequest &&
 			lastMessage?.role === 'assistant' &&
@@ -5380,7 +5412,7 @@
 
 		// Check if the assistant is still generating the main response
 		// (don't block on background tasks like title gen, follow-ups, tags)
-		const lastMessage = history.currentId ? history.messages[history.currentId] : null;
+		const lastMessage = queueParent(history);
 		const isGenerating = bridgeRequest
 			? createMessagesList(history, bridgeRequest.userMessageId).some(
 					(message) => message.role === 'assistant' && !message.done

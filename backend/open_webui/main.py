@@ -2303,6 +2303,17 @@ async def resume_temporary_chat(request: Request, chat_id: str, form_data: dict,
     }
 
 
+@app.post('/api/v1/chats/{chat_id}/pending/{message_id}/steer')
+async def steer_pending_message(request: Request, chat_id: str, message_id: str, user=Depends(get_verified_user)):
+    from open_webui.utils.subagents import get_pending_run, process_pending_internal_messages
+
+    if not await process_pending_internal_messages(
+        request, chat_id, user.id, get_pending_run({}), steer_id=message_id
+    ):
+        raise HTTPException(status_code=409, detail='Cannot steer this message. Check the queue.')
+    return {'status': True}
+
+
 @app.post('/api/v1/chats/{chat_id:path}/runs/cancel')
 async def cancel_runs_by_chat_id_endpoint(request: Request, chat_id: str, user=Depends(get_verified_user)):
     socket_id = get_temporary_chat_session_id(chat_id)

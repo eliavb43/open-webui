@@ -139,6 +139,20 @@ async def _build_request(source: Request, user_id: str, *, internal: bool) -> Re
     return request
 
 
+def _steer_anchor(messages: dict, current_id: str) -> str:
+    """An acknowledgement isn't the running reply. Follow only its own branch."""
+    original = current_id
+    seen = set()
+    while current_id and current_id not in seen:
+        seen.add(current_id)
+        reply = messages.get(current_id) or {}
+        prompt = messages.get(reply.get('parentId')) or {}
+        if (prompt.get('meta') or {}).get('openclaw_steer') is not True:
+            return current_id if reply.get('done') is False else original
+        current_id = prompt.get('parentId')
+    return original
+
+
 async def queue_user_message(
     request: Request, chat_id: str, user: UserModel, user_message: dict, parent_id: str
 ) -> bool:
@@ -152,6 +166,7 @@ async def queue_user_message(
                 return False
             messages = await ChatMessages.get_messages_map_by_chat_id(chat_id, db=session) or {}
             last_id = Chats._last_descendant_id(messages, parent_id)
+            last_id = _steer_anchor(messages, last_id)
             if (messages.get(last_id) or {}).get('role') == 'assistant':
                 parent_id = user_message['parentId'] = last_id
             reply = messages.get(parent_id)
@@ -298,11 +313,16 @@ async def process_pending_internal_messages(
     user_id: str,
     run: dict,
     reply_id: str | None = None,
-) -> None:
+    *,
+    steer_id: str | None = None,
+) -> bool | None:
     """Answer pending messages once the chat is idle. With reply_id, answer only the messages queued under that
     reply as soon as it is saved, without waiting for its follow-ups, title and other background work."""
     lock = _parent_locks.setdefault(parent_chat_id, asyncio.Lock())
-    if reply_id is None:
+    if steer_id is not None:
+        if not steer_id or reply_id is not None:
+            return
+    elif reply_id is None:
         while await has_active_runs(source_request.app.state.redis, parent_chat_id):
             await asyncio.sleep(0.25)
     else:
@@ -312,8 +332,10 @@ async def process_pending_internal_messages(
             return
 
     async with lock:
-        if reply_id is None and await has_active_runs(source_request.app.state.redis, parent_chat_id):
-            return
+        if reply_id is None:
+            active = await has_active_runs(source_request.app.state.redis, parent_chat_id)
+            if active != (steer_id is not None):
+                return
 
         user = await Users.get_user_by_id(user_id)
         if not is_verified_user(user):
@@ -351,6 +373,28 @@ async def process_pending_internal_messages(
                     for message in pending
                     if message.get('parentId') == reply_id and is_read_while_working(message.get('meta') or {})
                 ]
+            if steer_id is not None:
+                anchor = _steer_anchor(messages, chat.current_message_id)
+                current = messages.get(anchor) or {}
+                # Only release one owned, plain-text leaf under the active OpenClaw reply.
+                # Recheck under the very same lock and transaction as automatic delivery.
+                if (
+                    current.get('role') != 'assistant'
+                    or current.get('done') is not False
+                    or not str(current.get('model') or '').startswith('openclaw_gateway.')
+                    or steer_id not in (current.get('childrenIds') or [])
+                ):
+                    return
+                pending = [
+                    m for m in pending
+                    if m.get('id') == steer_id and m.get('user_id') == user_id
+                    and m.get('parentId') == anchor
+                    and m.get('model') == current['model']
+                    and m.get('meta') == {'status': 'pending'}
+                    and not m.get('files') and isinstance(m.get('content'), str)
+                    and m['content'].strip() and not m['content'].lstrip().startswith('/')
+                ]
+                run = {**run, 'session_id': f'openclaw-steer:{parent_chat_id}'}
             if not pending:
                 return
 
@@ -397,7 +441,7 @@ async def process_pending_internal_messages(
                     combined_meta['timer_ids'] = timer_ids
             elif kind == 'queued':
                 # The user's own words, answered as an ordinary message.
-                combined_meta = {}
+                combined_meta = {'openclaw_steer': True} if steer_id is not None else {}
             elif kind == 'process':
                 process_ids = [
                     message['meta']['process_id'] for message in batch if (message.get('meta') or {}).get('process_id')
@@ -562,6 +606,8 @@ async def process_pending_internal_messages(
             },
             room=f'user:{user.id}',
         )
+        if steer_id is not None:
+            return True
 
 
 async def insert_internal_message(

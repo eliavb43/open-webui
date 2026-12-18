@@ -209,6 +209,21 @@ export const cancelRun = async (token: string, id: string) => {
 	return res;
 };
 
+export const steerPendingMessage = async (token: string, chatId: string, messageId: string) => {
+	const res = await fetch(
+		`${WEBUI_BASE_URL}/api/v1/chats/${encodeURIComponent(chatId)}/pending/${encodeURIComponent(messageId)}/steer`,
+		{
+			method: 'POST',
+			headers: {
+				Accept: 'application/json',
+				...(token && { authorization: `Bearer ${token}` })
+			}
+		}
+	);
+	if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+	return res.json();
+};
+
 export const cancelRunsByChatId = async (token: string, chat_id: string) => {
 	let error = null;
 
