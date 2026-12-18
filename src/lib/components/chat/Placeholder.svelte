@@ -93,7 +93,7 @@
 	export let onTemporaryChange: ((value: boolean) => void) | null = null;
 	export let onChange = (e) => {};
 	export let onWebSearchToggle: Function = () => {};
-	export let messageQueue: { id: string; prompt: string; files: any[] }[] = [];
+	export let messageQueue: { id: string; prompt: string; files: any[]; submitting?: boolean }[] = [];
 	export let onQueueSendNow: (id: string) => void = () => {};
 	export let onQueueEdit: (id: string) => void = () => {};
 	export let onQueueDelete: (id: string) => void = () => {};
